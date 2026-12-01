@@ -10,21 +10,11 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - name: Check Tailscale Installation
+      - name: Configure RDP
         shell: powershell
         run: |
-          $tailscale = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          $ErrorActionPreference = "Stop"
 
-          if (-not (Test-Path $tailscale)) {
-            Write-Error "Tailscale is not installed. Install it first."
-            exit 1
-          }
-
-          Write-Host "Tailscale installation found."
-
-      - name: Configure Secure RDP
-        shell: powershell
-        run: |
           Set-ItemProperty `
             -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
             -Name 'fDenyTSConnections' `
@@ -37,18 +27,38 @@ jobs:
 
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
 
-          Write-Host "Secure RDP configuration completed."
+          Write-Host "RDP configuration completed."
+
+      - name: Set Secure RDP Password
+        shell: powershell
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD)) {
+            throw "RDP_PASSWORD secret is missing."
+          }
+
+          $password = ConvertTo-SecureString `
+            $env:RDP_PASSWORD -AsPlainText -Force
+
+          Set-LocalUser -Name "runneradmin" -Password $password
+
+          Write-Host "RDP password updated."
 
       - name: Connect Tailscale
         shell: powershell
         env:
           TAILSCALE_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
+          $ErrorActionPreference = "Stop"
           $tailscale = "$env:ProgramFiles\Tailscale\tailscale.exe"
 
+          if (-not (Test-Path $tailscale)) {
+            throw "Tailscale is not installed on this server."
+          }
+
           if ([string]::IsNullOrWhiteSpace($env:TAILSCALE_AUTH_KEY)) {
-            Write-Error "TAILSCALE_AUTH_KEY secret is missing."
-            exit 1
+            throw "TAILSCALE_AUTH_KEY secret is missing."
           }
 
           & $tailscale up `
@@ -56,11 +66,10 @@ jobs:
             --hostname="my-windows-rdp"
 
           if ($LASTEXITCODE -ne 0) {
-            Write-Error "Tailscale connection failed."
-            exit 1
+            throw "Tailscale connection failed."
           }
 
-      - name: Show Connection Address
+      - name: Show RDP Address
         shell: powershell
         run: |
           $tailscale = "$env:ProgramFiles\Tailscale\tailscale.exe"
@@ -70,10 +79,10 @@ jobs:
           $tsIP = & $tailscale ip -4
 
           if (-not $tsIP) {
-            Write-Error "Tailscale IP not found."
-            exit 1
+            throw "Tailscale IP was not assigned."
           }
 
           Write-Host "RDP Address: $tsIP"
-          Write-Host "Username: Use your existing Windows account."
-          Write-Host "RDP Port: 3389"
+          Write-Host "Username: runneradmin"
+          Write-Host "Port: 3389"
+          Write-Host "Password: Stored securely in GitHub Secrets."
